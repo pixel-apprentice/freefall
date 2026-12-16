@@ -10,6 +10,8 @@ import asyncio
 
 import pytest
 
+from brain_host import as_brain_host
+
 from freefall import instant
 from freefall.commands import Command, Rejected, parse_line, quote
 from freefall.safety.gate import SafetyGate
@@ -84,7 +86,7 @@ def test_must_deny_malformed_or_extra_mail_fields(address):
 def test_must_allow_web_links_and_mail_drafts(address):
     cmd = parse_line("open " + quote(address))
     assert isinstance(cmd, Command) and cmd.args["text"] == address
-    assert SafetyGate().needs_risk_check(cmd)  # still checked by the gate
+    assert SafetyGate(platform="macos").needs_risk_check(cmd)  # still checked by the gate
 
 
 def frame():
@@ -92,10 +94,13 @@ def frame():
 
 
 @pytest.mark.parametrize("line", ["press cmd+shift+d", "press cmd+return"])
-def test_sending_the_draft_still_asks(line):
+def test_sending_the_draft_still_asks(monkeypatch, line):
     # A mail draft opened by `open "mailto:..."` is sent with Mail's
     # Cmd+Shift+D or Cmd+Return: the gate asks for both, whatever the score.
-    gate = SafetyGate()
+    # Cmd is a macOS shortcut, so the gate runs as a Mac brain on every host
+    # (on Windows "cmd" is the Windows key and these are not send shortcuts).
+    as_brain_host(monkeypatch, "macos")
+    gate = SafetyGate(platform="macos")
     verdict = asyncio.run(gate.check(parse_line(line), frame(), "Task: email Sam the notes"))
     assert verdict.action == "confirm", verdict
     assert "send" in verdict.reason

@@ -85,7 +85,12 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 # without anyone noticing. A gate without a platform takes the brain's own OS,
 # which always matches. Gate and hold tests also run as a Mac brain on every
 # runner unless they name another host, and must name the gate's platform.
-GATE_TESTS = ("tests/test_gate_", "tests/test_hold_", "tests/test_safety_tasks_capture.py")
+GATE_TESTS = (
+    "tests/test_gate_",
+    "tests/test_hold_",
+    "tests/test_safety_tasks_capture.py",
+    "tests/test_open_links_release_checks.py",
+)
 
 
 @pytest.fixture(autouse=True)
