@@ -368,7 +368,13 @@ def _candidate_dirs(home: Path) -> list[str]:
     """Where `codex` usually lives. Searched before PATH, so an earlier PATH
     folder cannot shadow a normal install."""
     if sys.platform == "win32":
-        dirs = [str(home / ".local/bin"), str(home / ".npm-global"), str(home / ".bun/bin"), str(home / ".volta/bin"), str(home / ".cargo/bin")]
+        dirs = [
+            str(home / ".local/bin"),
+            str(home / ".npm-global"),
+            str(home / ".bun/bin"),
+            str(home / ".volta/bin"),
+            str(home / ".cargo/bin"),
+        ]
         if appdata := os.environ.get("APPDATA"):
             dirs.append(os.path.join(appdata, "npm"))
         if local := os.environ.get("LOCALAPPDATA"):
@@ -418,10 +424,33 @@ def _safe_owner(path: Path) -> bool:
     return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
 
 
+def _win_ancestors(folder: Path) -> list[Path]:
+    """The folders above `folder` up to, not including, the user's own folders
+    (%USERPROFILE%, %HOME%, %APPDATA%, %LOCALAPPDATA%, %TEMP%, %TMP%) or the drive
+    root. Those are the user's private, writable places by definition, and above
+    them Windows manages the ACLs itself (C:\\Users lets signed-in users create
+    folders), so they cannot say who may swap `folder`."""
+    stops: set[Path] = {Path.home()}
+    for var in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        if value := os.environ.get(var):
+            stops.add(Path(value))
+    try:
+        stop = {p.resolve() for p in stops}
+        cur = Path(os.path.realpath(folder)).parent
+    except (OSError, RuntimeError):
+        return [folder]  # cannot walk: the caller then fails closed on this entry
+    out: list[Path] = []
+    while cur not in stop and cur.parent != cur:
+        out.append(cur)
+        cur = cur.parent
+    return out
+
+
 def trusted_executable(path: str | Path) -> str | None:
     """`path` itself (absolute, unresolved) when it is an executable file that
     nobody but root, admins or this user can replace: the file, its folder,
-    and the file and folder a symlink points to. Else None."""
+    and the file and folder a symlink points to; on Windows also every folder
+    above the folder up to %USERPROFILE% (a writable parent can swap it). Else None."""
     p = Path(path)
     if not p.is_absolute():
         return None
@@ -434,7 +463,8 @@ def trusted_executable(path: str | Path) -> str | None:
     if not real.is_file() or not os.access(real, os.X_OK):
         return None
     if all(_safe_owner(x) for x in {p.parent, real, real.parent}):
-        return str(p)
+        if sys.platform != "win32" or all(_safe_owner(x) for x in _win_ancestors(p.parent)):
+            return str(p)
     return None
 
 
@@ -470,8 +500,13 @@ def _path_dirs(env: dict[str, str]) -> list[str]:
         cwd = None
     out = []
     for entry in env.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry) or os.path.realpath(entry) == cwd:
+        if not entry or not os.path.isabs(entry):
             continue
+        try:
+            if os.path.realpath(entry) == cwd:
+                continue
+        except OSError:
+            continue  # an offline or BitLocker-locked drive: skip it, never fail the lookup
         out.append(entry)
     return out
 

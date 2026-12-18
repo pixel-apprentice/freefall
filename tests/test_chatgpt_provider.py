@@ -31,9 +31,12 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+# Tests of POSIX owner and mode bits (chmod is a no-op on Windows). Windows has
+# its own ACL tests: test_windows_acl_trust_and_pathext and
+# test_windows_a_writable_parent_folder_is_refused_up_to_the_profile.
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="checks POSIX owners and mode bits; Windows has ACL tests"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -1037,3 +1040,40 @@ def test_windows_acl_trust_and_pathext(tmp_path):
         )
     finally:
         subprocess.run(["icacls", str(native_exe), "/remove", "*S-1-1-0"], capture_output=True, check=False)
+
+def test_windows_a_writable_parent_folder_is_refused_up_to_the_profile(tmp_path, monkeypatch):
+    """Windows: a folder above the bin folder that others can write to lets them
+    swap it. The walk stops at the user's own folders (%USERPROFILE%, %APPDATA%,
+    %LOCALAPPDATA%, %TEMP%), where everything is the user's to write anyway."""
+    if sys.platform != "win32":
+        pytest.skip("Windows ACL test")
+    import subprocess
+
+    cmd = tmp_path / "home/.local/bin/codex.cmd"
+    cmd.parent.mkdir(parents=True)
+    cmd.write_text("@echo off\r\n", encoding="utf-8")
+    assert chatgpt.trusted_executable(cmd) == str(cmd)
+    subprocess.run(["icacls", str(tmp_path / "home"), "/grant", "*S-1-1-0:M"], capture_output=True, check=True)
+    assert chatgpt.trusted_executable(cmd) is None  # Everyone can swap ~/.local
+    # The same folder is fine when the user's profile is the boundary: inside it,
+    # everything is the user's to write.
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("TMP", str(tmp_path / "home"))
+    assert chatgpt.trusted_executable(cmd) == str(cmd)
+
+
+def test_a_locked_or_offline_path_entry_is_skipped(tmp_path, monkeypatch):
+    """A PATH entry on a BitLocker-locked or offline drive makes realpath raise;
+    the lookup must skip it, not fail (seen on a real Windows 11 machine)."""
+    exe = tmp_path / "bin" / ("codex.cmd" if sys.platform == "win32" else "codex")
+    make_exe(exe)
+    real_realpath = os.path.realpath
+
+    def realpath(p, *a, **k):
+        if str(p).startswith("F:"):
+            raise OSError(0, "This drive is locked by BitLocker Drive Encryption.")
+        return real_realpath(p, *a, **k)
+
+    monkeypatch.setattr(chatgpt.os.path, "realpath", realpath)
+    path = os.pathsep.join(["F:\\Program Files\\nodejs", str(exe.parent)])
+    assert chatgpt.find_codex(None, env={"PATH": path}, home=tmp_path / "nobody") == str(exe)
